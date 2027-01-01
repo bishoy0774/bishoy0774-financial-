@@ -146,6 +146,40 @@ function paycheckForm(id, preset) {
   f.oninput = e => { if (['gross','ded'].includes(e.target.name)) { const g = cents(f.gross.value), d = cents(f.ded.value||0); if (g > 0 && d >= 0) f.net.value = dollars(Math.max(0,g-d)); } };
 }
 
+/* Payday pop-up: type two numbers from the payslip and the saved split is already worked out. */
+function paydayForm() {
+  const p = C.paydayDue(S, today());
+  if (!p) return;
+  const goals = S.goals.filter(g => g.per && !C.goalInfo(S,g,today()).done).map(g => ({ target:'goal:'+g.id, mode:'amt', value:g.per }));
+  const choices = [...S.templates.map(t => [t.id, t.name]), ...(goals.length ? [['goals','My goals’ per-paycheck amounts']] : []), ['none','Decide later']];
+  const pick = choices.some(c => c[0] === S.settings.payTpl) ? S.settings.payTpl : choices[0][0];
+  const items = id => id === 'goals' ? goals : (S.templates.find(t => t.id === id) || {}).items || [];
+  const f = form('💵 It’s payday!',
+    `<p class="mute">For ${day(p.start)} – ${day(p.end)}. Copy these from your payslip.</p>${p.payDate === S.settings.startDate ? '<p class="warn">If your starting balance already includes this pay, tap “Skip this payday”.</p>' : ''}
+    <div class="two">${num('gross','Gross pay ($)')}${num('net','Take-home pay ($)')}</div>
+    ${field('payDate','Paid on',p.payDate,'date',`max="${today()}"`)}${select('tpl','Split using',choices,pick)}<div class="card" id="split"></div>
+    <div class="actions"><button type="button" data-act="close">Remind me later</button><button type="button" data-act="skipPay" data-id="${p.start}">Skip this payday</button></div>`,
+    v => {
+      const gross = cents(v.gross), net = cents(v.net);
+      if (amountErr(gross) || amountErr(net)) return 'Enter both amounts.';
+      if (net > gross) return 'Take-home can’t be more than gross.';
+      if (!v.payDate || v.payDate > today()) return 'Pay date must be today or earlier.';
+      const alloc = items(v.tpl).map(i => ({ ...i })), a = C.allocate(alloc, net);
+      if (a.over) return 'This split is more than your take-home. Choose “Decide later”, then adjust it.';
+      const h = C.totalsFor(S, p.start, p.end);
+      const rec = { id:uid(), payDate:v.payDate, jobId:'', periodStart:p.start, periodEnd:p.end, regHours:+(h.regMin/60).toFixed(2), otHours:+(h.otMin/60).toFixed(2), gross, ded:gross-net, net, alloc };
+      S.paychecks.push(rec); C.syncAllocation(S, rec, uid); S.settings.payTpl = v.tpl; done('Paycheck saved and split');
+    }, { submit:'Save paycheck' });
+  const show = () => {
+    const net = cents(f.net.value), a = C.allocate(items(f.tpl.value), net > 0 ? net : 0);
+    $('#split').innerHTML = !(net > 0) ? '<span class="mute">Enter your take-home to see the split.</span>'
+      : a.rows.map(r => line(esc(targetName(r.target)), money(r.cents))).join('') + line(a.over ? '<b class="bad">Over by</b>' : 'Unallocated', money(Math.abs(a.left)))
+        + (S.templates.length ? '' : '<p class="mute">Tip: make an allocation template on the Paychecks tab to split by percent.</p>');
+  };
+  f.oninput = show; f.onchange = show; show();
+}
+const paydayCheck = () => { if (!locked && $('#sheet').hidden) paydayForm(); };
+
 /* Allocation editor, used for real paychecks, templates and calculator suggestions. */
 function allocForm(payId, tplId) {
   const pay = S.paychecks.find(x => x.id === payId), tpl = S.templates.find(x => x.id === tplId);
@@ -334,6 +368,7 @@ const VIEWS = {
     const charts = { compare:[{name:'Income',values:inc,color:'var(--s1)'},{name:'Expenses',values:exp,color:'var(--s2)'}], income:[{name:'Income',values:inc,color:'var(--s1)'}], expenses:[{name:'Expenses',values:exp,color:'var(--s2)'}] };
     const setup = !S.settings.anchor || !S.jobs.length;
     return (setup ? card('Welcome 👋', `<p>Add your job, pay schedule and starting balance so estimates are yours. Nothing is pre-filled with made-up money.</p>${btn('setup','Finish setup','primary')}`) : '') +
+      (C.paydayDue(S,t) ? card('💵 Payday is here', `<p>Add your payslip numbers and split your pay.</p>${btn('payday','Record and split','primary')}`) : '') +
       `<div class="card hero"><span class="mute">Available balance</span><div class="big">${money(C.balance(S,t))}</div><span class="mute">${money(C.balance(S,t)-C.sum(bills,b=>b.amount))} after bills due in 30 days</span></div>
       <div class="actions">${btn('shift','+ Shift','primary')}${btn('expense','+ Expense','primary')}${btn('paycheck','+ Paycheck')}${btn('go','Can I afford it?','','afford')}</div>
       <div class="grid">${stat('Earned this month', money(C.income(S,a,m+'-31')), money(tot.gross)+' est. gross worked')}${stat('Hours this month', hrs(tot.min), tot.count+' shifts')}
@@ -527,7 +562,7 @@ function lockScreen(enc) {
   f.onsubmit = async e => { e.preventDefault(); try {
       const salt = unb64(enc.salt), key = await deriveKey(f.pass.value, salt);
       const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv:unb64(enc.iv)}, key, unb64(enc.data));
-      S = normalize(JSON.parse(new TextDecoder().decode(plain))); KEY = key; SALT = salt; locked = false; el.hidden = true; el.innerHTML=''; render(); notifyBills();
+      S = normalize(JSON.parse(new TextDecoder().decode(plain))); KEY = key; SALT = salt; locked = false; el.hidden = true; el.innerHTML=''; render(); notifyBills(); paydayCheck();
     } catch { f.querySelector('.err').textContent = 'Wrong passcode.'; } };
   $('#forgot').onclick = () => { if (confirm('A forgotten passcode cannot be recovered. Erase all data on this device? You can then restore a backup file.')) { S = C.blankState(); locked = false; el.hidden = true; save(); render(); } };
 }
@@ -542,6 +577,8 @@ const ACT = {
   shift: shiftForm, job: id => jobForm(id||null), paycheck: id => paycheckForm(id), record: start => paycheckForm('', C.estimates(S).find(e=>e.start===start)),
   alloc: id => allocForm(id), template: id => allocForm(null, id), expense: id => expenseForm(id), income: incomeForm, category: categoryForm,
   goal: goalForm, transfer: transferForm, bill: billForm, pay: payForm, setup: () => settingsForm(!S.settings.anchor),
+  payday: paydayForm,
+  skipPay: start => { S.settings.skipPayday = start; done('Skipped'); },
   unpay: id => { if (confirm('Mark as unpaid and remove the recorded payment?')) { C.unpayBill(S,id); commit('Marked unpaid'); } },
   untx: id => { const t = S.goalTx.find(x=>x.id===id), g = S.goals.find(x=>x.id===t.goalId);
     if (C.goalSaved(S,g) - t.amount < 0) return alert('Undo later withdrawals first.'); if (confirm('Undo this transfer?')) { S.goalTx = S.goalTx.filter(x=>x.id!==id); commit('Undone'); } },
@@ -575,7 +612,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   if (KEY && Date.now() - hiddenAt > 60000) lockNow();
-  else if ($('#lock').hidden && $('#sheet').hidden) { render(); notifyBills(); }
+  else if ($('#lock').hidden && $('#sheet').hidden) { render(); notifyBills(); paydayCheck(); }
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ($('#lock').hidden) render(); });
 
@@ -584,7 +621,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if
   try {
     const raw = await readRaw();
     if (raw && raw.enc) { render(); lockScreen(raw.enc); }
-    else { if (raw && raw.plain) S = normalize(JSON.parse(raw.plain)); locked = false; render(); notifyBills(); }
+    else { if (raw && raw.plain) S = normalize(JSON.parse(raw.plain)); locked = false; render(); notifyBills(); paydayCheck(); }
   } catch (e) {
     // Never overwrite data we could not read.
     $('#view').innerHTML = `<div class="card"><h2>Couldn't open your data</h2><p>${esc(e.message)}</p><p>Nothing was changed. Close the app and try again.</p></div>`;

@@ -101,6 +101,14 @@ function estimates(state, calc) {
     e.ded = deductions(state, e.gross); e.net = e.gross - e.ded; return e;
   });
 }
+/* The latest scheduled payday that has arrived and has no paycheck recorded yet. */
+function paydayDue(state, today) {
+  let p = periodFor(state, today);
+  if (!p || !state.jobs.length) return null;
+  while (p.payDate > today) p = periodFor(state, addDays(p.start, -1));
+  if (p.payDate < (state.settings.startDate || '') || state.settings.skipPayday === p.start) return null;
+  return state.paychecks.some(x => x.periodStart <= p.end && x.periodEnd >= p.start) ? null : p;
+}
 const nextEstimate = (state, today, calc) => estimates(state, calc).find(e => e.payDate >= today) || null;
 /* The first n scheduled paydays strictly after today. */
 function paydays(state, today, n) {
@@ -228,7 +236,7 @@ function afford(state, price, catId, today) {
 }
 
 const api = { toT, toS, addDays, addMonths, diffDays, monthOf, sum, between, blankState, shiftMinutes, weekStartOf,
-  computeShifts, totalsFor, periodFor, deductions, isPaid, estimates, nextEstimate, paydays, balance, income, spent,
+  computeShifts, totalsFor, periodFor, deductions, isPaid, estimates, paydayDue, nextEstimate, paydays, balance, income, spent,
   savedNet, goalSaved, totalSaved, goalInfo, budget, allocate, syncAllocation, nextDue, payBill, unpayBill, unpaidThrough, afford };
 if (typeof module !== 'undefined') module.exports = api; else root.Calc = api;
 })(this);
